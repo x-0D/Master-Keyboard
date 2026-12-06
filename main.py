@@ -432,7 +432,7 @@ def color_scheme_rules(scheme, aliases):
         --retro-face-light: var(--mk-scheme-face);
         --retro-face-dark: color-mix(in srgb, var(--mk-scheme-face), #18191f 28%);
         --retro-ink: var(--mk-scheme-ink);
-    }}""]
+    }}"""]
     if scheme.get("align_space_bands"):
         rules.append(f"{keyboard} {{ --mk-align-space-bands: 1; }}")
     for block, keys in scheme["keys"].items():
