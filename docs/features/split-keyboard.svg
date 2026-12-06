@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="360" viewBox="0 0 800 360" role="img" aria-label="Master Keyboard Split layout diagram: two groups of keys at the screen edges with a Space key on each side and a gap in the center">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#171b22"/>
+      <stop offset="1" stop-color="#0e1116"/>
+    </linearGradient>
+    <linearGradient id="cap" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2c3441"/>
+      <stop offset="1" stop-color="#20252e"/>
+    </linearGradient>
+  </defs>
+  <rect width="800" height="360" rx="14" fill="url(#bg)"/>
+  <text x="400" y="42" text-anchor="middle" fill="#aab8c9" font-family="system-ui, sans-serif" font-size="17" font-weight="600" letter-spacing="2">SPLIT KEYBOARD LAYOUT</text>
+
+  <!-- Left cluster -->
+  <g>
+    <rect x="46" y="66" width="292" height="42" rx="8" fill="url(#cap)" stroke="#ffffff18"/>
+    <rect x="46" y="114" width="292" height="42" rx="8" fill="url(#cap)" stroke="#ffffff18"/>
+    <rect x="46" y="162" width="292" height="42" rx="8" fill="url(#cap)" stroke="#ffffff18"/>
+    <rect x="46" y="210" width="292" height="42" rx="8" fill="url(#cap)" stroke="#ffffff18"/>
+    <rect x="46" y="258" width="140" height="42" rx="8" fill="url(#cap)" stroke="#ffffff18"/>
+    <rect x="192" y="258" width="146" height="42" rx="8" fill="#28364a" stroke="#7896b6"/>
+    <text x="265" y="284" text-anchor="middle" fill="#cfe0f2" font-family="system-ui, sans-serif" font-size="15">Space</text>
+    <text x="192" y="330" text-anchor="middle" fill="#8b96a5" font-family="system-ui, sans-serif" font-size="13">Left cluster</text>
+  </g>
+
+  <!-- Right cluster -->
+  <g>
+    <rect x="462" y="66" width="292" height="42" rx="8" fill="url(#cap)" stroke="#ffffff18"/>
+    <rect x="462" y="114" width="292" height="42" rx="8" fill="url(#cap)" stroke="#ffffff18"/>
+    <rect x="462" y="162" width="292" height="42" rx="8" fill="url(#cap)" stroke="#ffffff18"/>
+    <rect x="462" y="210" width="292" height="42" rx="8" fill="url(#cap)" stroke="#ffffff18"/>
+    <rect x="462" y="258" width="146" height="42" rx="8" fill="#28364a" stroke="#7896b6"/>
+    <rect x="614" y="258" width="140" height="42" rx="8" fill="url(#cap)" stroke="#ffffff18"/>
+    <text x="535" y="284" text-anchor="middle" fill="#cfe0f2" font-family="system-ui, sans-serif" font-size="15">Space</text>
+    <text x="608" y="330" text-anchor="middle" fill="#8b96a5" font-family="system-ui, sans-serif" font-size="13">Right cluster</text>
+  </g>
+
+  <!-- Center gap -->
+  <g>
+    <rect x="356" y="96" width="88" height="150" rx="10" fill="none" stroke="#ffffff22" stroke-dasharray="6 6"/>
+    <text x="400" y="176" text-anchor="middle" fill="#6d7887" font-family="system-ui, sans-serif" font-size="12">gap</text>
+  </g>
+</svg>

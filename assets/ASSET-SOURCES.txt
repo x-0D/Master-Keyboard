@@ -28,9 +28,6 @@ Decky Loader API 1.1.3 uses LGPL 2.1. Its replaceable runtime module is
 dist/decky-api.js. See third-party/decky-api/NOTICE.md and
 third-party/decky-api/LICENSE for source and license details.
 
-QR Code Generator for JavaScript 2.0.4, copyright Kazuhiko Arase, is
-bundled under the MIT license. See third-party/qrcode-generator/LICENSE.
-
 The editing key icons use Phosphor Icons under the MIT license. Copy and
 Select All use Regular. Cut and Paste use Fill. The Hide key combines the Fill
 keyboard with a downward arrow. See https://github.com/phosphor-icons/core and

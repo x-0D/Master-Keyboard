@@ -19,10 +19,8 @@ Check out the release tag that matches the ZIP before building. Tags from v1.2.1
 ### What runs on the device
 
 - The plugin uses Steam's loopback CEF interface to render the keyboard and implement local editing shortcuts. The Gamescope clipboard helper runs as the desktop user and handles only the requested shortcut in the supported focused editor.
-- The six included themes work offline. Trial, purchase, and restore actions use the Master Keyboard store endpoint and a public key to verify signed theme downloads. The 24-hour trial is tied to the plugin’s installation ID and has its own signed expiry. Server-side commerce code and the paid artwork downloads are separate from this Decky client.
+- All included themes and features work offline. The plugin makes no purchase, trial or license requests of any kind.
 - The manual update action uses the Master Keyboard catalog and GitHub Releases. The optional Plasma setup action uses the separate Plasma GitHub repository and validates the SHA-256 of its package before running the installer as the desktop user.
-- Signing out sends the signed purchase proof to the store to release the current device. The client clears its local Premium entitlement after the store confirms the release.
 - The Master Browser button passes the pinned companion release URL and SHA-256 to Decky. On Decky 3.3.1 the button authorizes the matching request directly. Other versions use Decky's confirmation dialog.
-- The support form sends the email and message entered by the user when submitted.
 
 See [LICENSE](LICENSE) and [asset and dependency notices](assets/ASSET-SOURCES.txt) for applicable terms.
