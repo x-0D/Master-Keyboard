@@ -5,6 +5,7 @@ import json
 import os
 import pwd
 import re
+import ssl
 import sys
 import tempfile
 from time import monotonic
@@ -14,6 +15,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import aiohttp
+import certifi
 import decky
 
 
@@ -65,7 +67,7 @@ TYPING_SHORTCUTS = ("shift_double_tap_lock", "double_space_period", "sentence_ca
 DEFAULTS = {
     "enabled": False,
     "preview_open": False,
-    "shape": "Sculpted",
+    "shape": "Translucent",
     "height": -4,
     "transparent": False,
     "background_color": None,
@@ -86,11 +88,14 @@ DEFAULTS = {
     "wukong_block_brightness": {},
     "wukong_default_palette": None,
 }
-# Key colour schemes and custom key colours belong to Premium in the Public edition.
-PREMIUM_COLOR_SETTINGS = ("block_colors", "square_block_colors", "style_block_colors",
-                          "wukong_block_brightness", "wukong_default_palette")
-LICENSE_CHECK_DELAY = 90
-LICENSE_CHECK_INTERVAL = 24 * 60 * 60
+# Every theme whose stylesheets ship with the plugin is available to everyone.
+_THEME_FILES = frozenset(os.listdir(THEME_ASSETS))
+AVAILABLE_SHAPES = frozenset(
+    shape for shape, profile in SHAPES.items()
+    if all(sheet in _THEME_FILES for sheet in profile["sheets"])
+)
+DEFAULT_SHAPE = ("Translucent" if "Translucent" in AVAILABLE_SHAPES
+                 else next(shape for shape in SHAPES if shape in AVAILABLE_SHAPES))
 GAMEPAD_TITLES = {"steam big picture mode", "steam virtual keyboard", "steam keyboard"}
 CLASS_SELECTOR = re.compile(r"\.([a-zA-Z_-][a-zA-Z0-9_-]*)")
 
@@ -427,7 +432,7 @@ def color_scheme_rules(scheme, aliases):
         --retro-face-light: var(--mk-scheme-face);
         --retro-face-dark: color-mix(in srgb, var(--mk-scheme-face), #18191f 28%);
         --retro-ink: var(--mk-scheme-ink);
-    }}"""]
+    }}""]
     if scheme.get("align_space_bands"):
         rules.append(f"{keyboard} {{ --mk-align-space-bands: 1; }}")
     for block, keys in scheme["keys"].items():
@@ -551,7 +556,7 @@ class Theme:
         for profile in self.profiles.values():
             files.update(profile["sheets"])
         if "Ceramic" in self.profiles:
-            # The purchase still verifies the original slot and signed sheet set.
+            # Rose Glass completes the Ceramic collection.
             files.update(self.rose_glass_sheets)
         for shape in self.profiles:
             files.update(self.arrow_alignment_sheets.get(shape, ()))
@@ -560,8 +565,8 @@ class Theme:
             for name in sorted(files)
         }
         if "Wukong" in self.profiles:
-            # Cap geometry ships with the client so an older cached purchase
-            # supplies the artwork without restoring the older key silhouette.
+            # Cap geometry ships with the client; the artwork sheet can come
+            # from the user's saved local copy.
             for name in ("wukong-console-shape.css", "wukong-engraving.css"):
                 with suppress(OSError, UnicodeError):
                     sources[name] = (folder / name).read_text(encoding="utf-8")
@@ -1093,25 +1098,21 @@ class Plugin:
                 decky.logger.warning("Invalid Masterkeyboard settings: %s", error)
         assets = Path(decky.DECKY_PLUGIN_DIR) / "assets"
         self.theme_dir = assets / "theme"
-        self.public = None
+        self.https_context = ssl.create_default_context(cafile=certifi.where())
         self.plasma_installer = None
-        if (assets / "commerce.json").is_file():
-            from public_access import PublicAccess
-            self.public = PublicAccess(assets, self.settings_path.parent, SHAPES, write_settings, decky.logger)
-        if self.public:
-            if isinstance(self.public.plasma, dict):
-                from plasma_install import PlasmaInstaller
-                self.plasma_installer = PlasmaInstaller(self.public.plasma, self.public.https_context)
-            self.update_lock = asyncio.Lock()
-            self.update_cache = (0, None)
-            for archive in self.settings_path.parent.glob("update-*.zip"):
-                version = archive.name.removeprefix("update-").split("_", 1)[0]
-                with suppress(OSError, ValueError):
-                    if release_version(version) <= release_version(PLUGIN_VERSION):
-                        archive.unlink()
-            self.theme = self._public_theme()
-        else:
-            self.theme = Theme(self.theme_dir, local_wukong_art=self.local_wukong_art)
+        plasma_file = assets / "plasma.json"
+        if plasma_file.is_file():
+            from plasma_install import PlasmaInstaller
+            self.plasma_installer = PlasmaInstaller(
+                json.loads(plasma_file.read_text(encoding="utf-8")), self.https_context)
+        self.update_lock = asyncio.Lock()
+        self.update_cache = (0, None)
+        for archive in self.settings_path.parent.glob("update-*.zip"):
+            version = archive.name.removeprefix("update-").split("_", 1)[0]
+            with suppress(OSError, ValueError):
+                if release_version(version) <= release_version(PLUGIN_VERSION):
+                    archive.unlink()
+        self.theme = Theme(self.theme_dir, AVAILABLE_SHAPES, local_wukong_art=self.local_wukong_art)
         self.render_lock = None
         if self.settings["enabled"] and not self.acquire_renderer():
             self.settings["enabled"] = False
@@ -1133,28 +1134,10 @@ class Plugin:
         self.error = None
         self.editor_action_lock = asyncio.Lock()
         self.worker = asyncio.create_task(self.watch(), name="Masterkeyboard Steam styling")
-        self.checkout_change = asyncio.Event()
-        self.checkout_worker = (
-            asyncio.create_task(self.watch_checkout(), name="Master Keyboard checkout")
-            if self.public and self.public.store else None
-        )
-        self.license_worker = (
-            asyncio.create_task(self.watch_license(), name="Master Keyboard license")
-            if self.public and self.public.store else None
-        )
 
     async def _unload(self):
         self.worker.cancel()
         workers = [self.worker]
-        if self.checkout_worker is not None:
-            self.checkout_worker.cancel()
-            workers.append(self.checkout_worker)
-        if self.license_worker is not None:
-            self.license_worker.cancel()
-            workers.append(self.license_worker)
-        if self.public and self.public.trial_status_task is not None:
-            self.public.trial_status_task.cancel()
-            workers.append(self.public.trial_status_task)
         # Decky allows five seconds for the process to exit.
         try:
             with suppress(TimeoutError):
@@ -1187,100 +1170,27 @@ class Plugin:
         self.render_lock = None
 
     @property
-    def colors_locked(self):
-        return bool(self.public and not self.premium_active)
-
-    @property
-    def premium_active(self):
-        return self.public is not None and self.public.effective_pack is not None
-
-    @property
     def split_available(self):
-        return self.premium_active
-
-    def _public_theme(self):
-        return Theme(self.theme_dir, self.public.unlocked, (self.public.effective_pack or {}).get("sheets"),
-                     local_wukong_art=self.local_wukong_art)
+        return True
 
     def live_settings(self, settings=None):
         settings = self.settings if settings is None else settings
-        if self.public and settings["shape"] not in self.public.unlocked:
-            settings = {**settings, "shape": self.public.fallback}
-        if self.colors_locked:
-            # The saved colours stay on disk and come back when Premium is unlocked.
-            settings = {**settings, **{key: DEFAULTS[key] for key in PREMIUM_COLOR_SETTINGS}}
-        if not self.premium_active:
-            settings = {
-                **settings, "split_keyboard": False,
-                "key_press_effect": DEFAULTS["key_press_effect"],
-                "full_key_press_motion": DEFAULTS["full_key_press_motion"],
-            }
+        if settings["shape"] not in AVAILABLE_SHAPES:
+            settings = {**settings, "shape": DEFAULT_SHAPE}
         return settings
-
-    async def get_access(self):
-        if not self.public:
-            return {"public": False, "store": None, "active": False, "pending": False, "locked": [],
-                    "colors_locked": False, "paid": False, "trial_state": "unavailable", "trial_expires_at": None}
-        self._expire_trial()
-        self.public.check_trial_status()
-        return self._access_status()
-
-    def _access_status(self):
-        return {**self.public.status(), "colors_locked": self.colors_locked}
-
-    async def start_trial(self):
-        if not self.public:
-            return {"error": "The trial is unavailable in this edition."}
-        async with self.public.activation_lock:
-            self._expire_trial()
-            if self.public.pack is not None:
-                return {"access": self._access_status(), "error": "Premium is already unlocked."}
-            if self.public.trial_remaining:
-                return {"access": self._access_status(), "settings": self.live_settings()}
-            if self.public.trial_state == "used":
-                return {"access": self._access_status(), "error": "This installation has already used its Premium trial."}
-            result = await self.public.download_trial()
-            if "error" in result:
-                return {**result, "access": self._access_status()}
-            try:
-                pack = result["pack"]
-                theme = Theme(self.theme_dir, SHAPES, pack["sheets"], local_wukong_art=self.local_wukong_art)
-                desired = theme.stylesheet(self.settings)
-                self.public.save(self.public.trial_file, result["envelope"])
-            except (OSError, ValueError):
-                decky.logger.warning("Could not install the Master Keyboard trial collection.")
-                return {"access": self._access_status(), "error": "Could not save the trial. Try again."}
-            self.public.use_trial_pack(pack)
-            self.theme = theme
-            self.desired = desired
-            self.change.set()
-            if self._expire_trial():
-                return {"access": self._access_status(), "error": "The Premium trial has ended."}
-            return {"access": self._access_status(), "settings": self.live_settings()}
-
-    def _expire_trial(self):
-        if not self.public or not self.public.expire_trial():
-            return False
-        if self.public.pack is None:
-            self.theme = self._public_theme()
-            self.desired = self.theme.stylesheet(self.live_settings())
-            self.change.set()
-        return True
 
     async def install_plasma(self):
         if self.plasma_installer is None:
-            return {"error": "Plasma setup is unavailable in this edition."}
+            return {"error": "Plasma setup is unavailable in this build."}
         return await self.plasma_installer.install()
 
     async def check_update(self, refresh=False):
-        if not self.public:
-            return None
         async with self.update_lock:
             expires, candidate = self.update_cache
             if not refresh and monotonic() < expires:
                 return candidate
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as client:
-                async with client.get(UPDATE_CATALOG, ssl=self.public.https_context, allow_redirects=False) as response:
+                async with client.get(UPDATE_CATALOG, ssl=self.https_context, allow_redirects=False) as response:
                     response.raise_for_status()
                     version, digest, artifact = (await response.json())[PLUGIN_NAME]
             expected_url = f"{RELEASE_DOWNLOAD}/v{version}/Master-Keyboard-{version}.zip"
@@ -1306,7 +1216,7 @@ class Plugin:
             with tempfile.NamedTemporaryFile(dir=folder, delete=False) as download:
                 temporary = Path(download.name)
                 async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=45)) as client:
-                    async with client.get(candidate["artifact"], ssl=self.public.https_context) as response:
+                    async with client.get(candidate["artifact"], ssl=self.https_context) as response:
                         response.raise_for_status()
                         async for chunk in response.content.iter_chunked(64 * 1024):
                             size += len(chunk)
@@ -1323,151 +1233,28 @@ class Plugin:
         # Decky opens the path after file:// directly, including spaces in the settings directory.
         return {"artifact": f"file://{archive}", "hash": digest}
 
-    async def get_premium_preview(self, shape):
-        if self.public:
-            return self.public.preview(shape)
-        raise ValueError("Premium previews are part of the Public edition.")
-
-    async def activate_purchase(self, code):
-        if not self.public:
-            return {"error": "Purchase activation is part of the Public edition."}
-        async with self.public.activation_lock:
-            result = await self.public.download(code)
-            if "error" in result:
-                return result
-            self.install_entitlement(result)
-            return {"access": await self.get_access(), "settings": self.live_settings()}
-
-    async def send_support(self, email, message):
-        if not self.public:
-            return {"error": "Support messages are part of the Public edition."}
-        return await self.public.support(email, message, PLUGIN_VERSION)
-
-    async def begin_checkout(self):
-        if not self.public:
-            return {"error": "Checkout is part of the Public edition."}
-        async with self.public.activation_lock:
-            result = await self.public.begin_checkout()
-            if "access" in result:
-                result["access"] = {**result["access"], "colors_locked": self.colors_locked}
-            if "url" in result:
-                self.checkout_change.set()
-            return result
-
-    def install_entitlement(self, result):
-        theme = Theme(self.theme_dir, SHAPES, result["pack"]["sheets"], local_wukong_art=self.local_wukong_art)
-        desired = theme.stylesheet(self.settings)
-        write_settings(self.public.entitlement_file, result["envelope"])
-        self.public.pack = result["pack"]
-        self.public.renewal = None
-        self.public.finish_trial()
-        self.public.clear_checkout()
-        self.theme = theme
-        self.desired = desired
-        self.change.set()
-        self.checkout_change.set()
-
-    def remove_entitlement(self):
-        self.public.forget_purchase()
-        self.theme = self._public_theme()
-        self.desired = self.theme.stylesheet(self.live_settings())
-        self.change.set()
-        self.checkout_change.set()
-
-    async def sign_out_purchase(self):
-        if not self.public:
-            return {"error": "Purchase sign-out is part of the Public edition."}
-        async with self.public.activation_lock:
-            error = await self.public.sign_out()
-            if error:
-                return {"error": error}
-            try:
-                self.remove_entitlement()
-            except OSError:
-                return {"error": "The device was released. Could not clear the saved purchase. Try signing out again."}
-            return {"access": await self.get_access(), "settings": self.live_settings()}
-
-    async def watch_license(self):
-        """Refresh a previous edition's bundle and check for explicit refunds."""
-        if self.public.renewal is None:
-            await asyncio.sleep(LICENSE_CHECK_DELAY)
-        while True:
-            if self.public.renewal is not None:
-                async with self.public.activation_lock:
-                    result = await self.public.refresh_saved_purchase()
-                    if result:
-                        try:
-                            self.install_entitlement(result)
-                        except (OSError, ValueError):
-                            decky.logger.warning("Could not save the updated Master Keyboard collection.")
-            purchase = self.public.pack
-            if purchase is not None and await self.public.purchase_status() in ("revoked", "moved"):
-                async with self.public.activation_lock:
-                    if self.public.pack is purchase:
-                        try:
-                            self.remove_entitlement()
-                        except OSError:
-                            decky.logger.warning("Could not clear the inactive Master Keyboard purchase.")
-            await asyncio.sleep(120 if self.public.renewal is not None else LICENSE_CHECK_INTERVAL)
-
-    async def watch_checkout(self):
-        while True:
-            self.checkout_change.clear()
-            checkout = self.public.checkout
-            if checkout is None:
-                await self.checkout_change.wait()
-                continue
-            result = await self.public.check_checkout(checkout)
-            delay = 3 if result is None else 12
-            async with self.public.activation_lock:
-                if self.public.checkout is not checkout:
-                    continue
-                if result and result.get("ended"):
-                    self.public.clear_checkout()
-                    continue
-                if result and "pack" in result:
-                    try:
-                        self.install_entitlement(result)
-                        continue
-                    except (OSError, ValueError) as error:
-                        decky.logger.warning("Could not install the purchased Master Keyboard collection: %s", error)
-            with suppress(TimeoutError):
-                await asyncio.wait_for(self.checkout_change.wait(), delay)
+    async def get_available_shapes(self):
+        return [shape for shape in SHAPES if shape in AVAILABLE_SHAPES]
 
     async def get_settings(self):
-        self._expire_trial()
         return dict(self.live_settings())
 
     async def get_preview(self, settings):
-        self._expire_trial()
         if not isinstance(settings, dict):
             raise ValueError("Masterkeyboard preview settings must be an object")
         options = dict(settings)
         show_focus = options.pop("preview_focus", True)
         if type(show_focus) is not bool:
             raise ValueError("preview_focus must be a boolean")
-        requested = validate_settings(options)
-        if self.colors_locked:
-            requested = {key: value for key, value in requested.items() if key not in PREMIUM_COLOR_SETTINGS}
-        if not self.premium_active:
-            requested.pop("key_press_effect", None)
-            requested.pop("full_key_press_motion", None)
-        preview_settings = {**self.live_settings(), **requested}
-        if self.public and preview_settings["shape"] not in self.public.unlocked:
-            raise ValueError("This theme is available as a Premium preview.")
+        preview_settings = {**self.live_settings(), **validate_settings(options)}
+        if preview_settings["shape"] not in AVAILABLE_SHAPES:
+            raise ValueError("This theme is not included in this build.")
         return self.theme.preview(preview_settings, show_focus)
 
     async def set_settings(self, settings):
-        self._expire_trial()
         patch = validate_settings(settings)
-        if self.public and "shape" in patch and patch["shape"] not in self.public.unlocked:
-            raise ValueError("Unlock this Premium theme before using it.")
-        if self.colors_locked:
-            patch = {key: value for key, value in patch.items() if key not in PREMIUM_COLOR_SETTINGS}
-        if not self.premium_active:
-            patch.pop("split_keyboard", None)
-            patch.pop("key_press_effect", None)
-            patch.pop("full_key_press_motion", None)
+        if "shape" in patch and patch["shape"] not in AVAILABLE_SHAPES:
+            patch = {**patch, "shape": DEFAULT_SHAPE}
         next_settings = {**self.settings, **patch}
         if next_settings != self.settings:
             desired = self.theme.stylesheet(self.live_settings(next_settings))
@@ -1538,7 +1325,6 @@ class Plugin:
         timeout = aiohttp.ClientTimeout(total=3)
         async with aiohttp.ClientSession(timeout=timeout) as client:
             while True:
-                self._expire_trial()
                 self.change.clear()
                 if self.render_lock is not None:
                     preset = self.settings["typing_sound_style"]
@@ -1548,15 +1334,11 @@ class Plugin:
                     await self.reconcile(client, css, revision, preset)
                     if not revision and not self.settings["enabled"]:
                         self.release_renderer()
-                trial_active = self.public and self.public.trial_pack is not None
-                if self.render_lock is None and not trial_active:
+                if self.render_lock is None:
                     await self.change.wait()
                     continue
                 with suppress(TimeoutError):
-                    delay = POLL_INTERVAL
-                    if trial_active:
-                        delay = min(delay, self.public.trial_remaining)
-                    await asyncio.wait_for(self.change.wait(), delay)
+                    await asyncio.wait_for(self.change.wait(), POLL_INTERVAL)
 
     async def reconcile(self, client, css, revision, preset=None):
         try:
