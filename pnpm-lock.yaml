@@ -944,6 +944,7 @@ snapshots:
       '@rollup/rollup-android-arm64': 4.68.9
       '@rollup/rollup-android-x64': 4.68.9
       '@rollup/rollup-darwin-arm64': 4.68.9
+      '@rollup/rollup-darwin-x64': 4.68.9
       '@rollup/rollup-freebsd-arm64': 4.68.9
       '@rollup/rollup-freebsd-x64': 4.68.9
       '@rollup/rollup-linux-arm-gnueabihf': 4.68.9
