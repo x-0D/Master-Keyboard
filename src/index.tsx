@@ -6,7 +6,6 @@ import {
   PanelSection,
   PanelSectionRow,
   SliderField,
-  TextField,
   ToggleField,
   staticClasses,
   Navigation,
@@ -17,7 +16,6 @@ import peachSlate from "../assets/theme/peach-slate.json";
 import referenceColorSchemes from "../assets/theme/reference-color-schemes.json";
 import { version as installedVersion } from "../package.json";
 import plugin from "../plugin.json";
-import { checkoutQrData } from "./checkout-qr";
 import { installStagedUpdate } from "./install-update";
 import { requestCompanionInstall } from "./install-companion";
 
@@ -101,27 +99,10 @@ const readSettings = callable<[], StoredSettings>("get_settings");
 const writeSettings = callable<[Partial<Settings>], StoredSettings>("set_settings");
 type PreviewOptions = Partial<Settings> & { preview_focus?: boolean };
 const getPreview = callable<[PreviewOptions], string>("get_preview");
-type Access = {
-  public: boolean;
-  store: string | null;
-  price?: string | null;
-  active: boolean;
-  paid?: boolean;
-  trial_state?: "checking" | "unavailable" | "available" | "active" | "used" | "resume";
-  trial_expires_at?: number | null;
-  pending: boolean;
-  renewing?: boolean;
-  checkout_url?: string | null;
-  locked: KeyShape[];
-  colors_locked?: boolean;
-  plasma_install?: boolean;
-};
-const getAccess = callable<[], Access>("get_access");
-const getPremiumPreview = callable<[KeyShape], string>("get_premium_preview");
-const activatePurchase = callable<[string], { error: string } | { access: Access; settings: StoredSettings }>("activate_purchase");
-const signOutPurchase = callable<[], { error: string } | { access: Access; settings: StoredSettings }>("sign_out_purchase");
-const beginCheckout = callable<[], { error: string } | { access: Access; url: string }>("begin_checkout");
-const startTrial = callable<[], { error: string; access?: Access } | { access: Access; settings: StoredSettings }>("start_trial");
+// The backend reports the themes whose stylesheets ship with the plugin.
+let shippedShapes: Set<string> | undefined;
+const getAvailableShapes = callable<[], string[]>("get_available_shapes");
+
 const checkUpdate = callable<[boolean], { version: string } | null>("check_update");
 const prepareUpdate = callable<[string], { artifact: string; hash: string }>("prepare_update");
 type PlasmaSetupResult = { installed: true; version: string; already_current?: boolean; updated?: boolean }
@@ -145,7 +126,9 @@ const retiredShapes: Record<string, KeyShape | undefined> = {
 
 function normalizeSettings(settings: StoredSettings): Settings {
   const requested = retiredShapes[settings.shape] ?? settings.shape;
-  const shape = shapes.find((option) => option === requested) ?? "Sculpted";
+  const shape = shapes.find((option) => option === requested && (!shippedShapes || shippedShapes.has(option)))
+    ?? shapes.find((option) => !shippedShapes || shippedShapes.has(option))
+    ?? "Translucent";
   return { ...settings, shape };
 }
 
@@ -186,31 +169,6 @@ function KeyboardIcon() {
   );
 }
 
-function PremiumBadge() {
-  return (
-    <span className="mk-premium-badge" aria-label="Premium">
-      <svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="none"
-        stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-        <rect x="3.25" y="7" width="9.5" height="6.75" rx="1.5" />
-        <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2M8 9.75v1.25" />
-      </svg>
-    </span>
-  );
-}
-
-function ProBadge({ trial = false }: { trial?: boolean }) {
-  return (
-    <span className="mk-pro-badge" aria-label={trial ? "Premium trial active" : "Premium active"}>
-      <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none"
-        stroke="currentColor" strokeWidth="1.35" strokeLinejoin="round">
-        <path d="m4 2.75-2.5 3.5L8 13.5l6.5-7.25L12 2.75H4Z" />
-        <path d="M1.5 6.25h13M5.75 6.25 8 13.5l2.25-7.25" />
-      </svg>
-      <span aria-hidden="true">{trial ? "TRIAL" : "PRO"}</span>
-    </span>
-  );
-}
-
 function KeyboardPreviewFrame({ title, html }: { title: string; html: string }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [scale, setScale] = useState<number>();
@@ -245,30 +203,6 @@ function KeyboardPreviewFrame({ title, html }: { title: string; html: string }) 
         border: 0, borderRadius: 6, pointerEvents: "none",
       }}
     />
-  );
-}
-
-function PremiumPreview({ shape }: { shape: KeyShape }) {
-  const title = shapeOptions.find((option) => option.data === shape)?.label ?? "Keyboard";
-  const [image, setImage] = useState<string>();
-  const [error, setError] = useState(false);
-  useEffect(() => {
-    let cancelled = false;
-    void getPremiumPreview(shape).then(
-      (src) => { if (!cancelled) setImage(src); },
-      () => { if (!cancelled) setError(true); },
-    );
-    return () => { cancelled = true; };
-  }, [shape]);
-
-  return (
-    <div className="mk-preview-card">
-      <div className="mk-preview-title"><span>{title}</span><PremiumBadge /></div>
-      {image
-        ? <img src={image} alt={`${title} keyboard layout`} draggable={false} />
-        : <div role={error ? "alert" : "status"}>{error ? "Could not load preview." : "Loading preview…"}</div>}
-      <div className="mk-premium-hint">Preview only · typing locked</div>
-    </div>
   );
 }
 
@@ -307,7 +241,7 @@ function PlasmaSetup() {
           disabled={installing} onClick={() => void install()} />
       </PanelSectionRow>
       {status && <PanelSectionRow>
-        <div className="mk-premium-hint" role={status.ok ? "status" : "alert"}>{status.text}</div>
+        <div className="mk-hint" role={status.ok ? "status" : "alert"}>{status.text}</div>
       </PanelSectionRow>}
     </>
   );
@@ -332,245 +266,12 @@ function openExternal(url: string) {
   else window.open(url, "_blank", "noopener,noreferrer");
 }
 
-const sendSupport = callable<[string, string], { sent: true } | { error: string }>("send_support");
-
 function ContactSupport() {
-  const [open, setOpen] = useState(false);
-  const [email, setEmail] = useState("");
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState<string>();
-  const [error, setError] = useState<string>();
-
-  async function send() {
-    setBusy(true);
-    setError(undefined);
-    setStatus(undefined);
-    try {
-      const result = await sendSupport(email.trim(), text.trim());
-      if ("error" in result) setError(result.error);
-      else {
-        setText("");
-        setStatus("Message sent. We reply by email.");
-      }
-    } catch {
-      setError("The message could not be sent. Try again later.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
   return (
-    <>
-      <SettingsButton label="Contact support" quieter expanded={open} arrow={open ? "▴" : "▾"}
-        onClick={() => setOpen(!open)} />
-      {open && (
-        <>
-          <TextField label="Your email" value={email}
-            onChange={(event) => setEmail(event.target.value.slice(0, 120))} />
-          <TextField label="Message" value={text}
-            onChange={(event) => setText(event.target.value.slice(0, 2000))} />
-          <SettingsButton label={busy ? "Sending…" : "Send message"}
-            disabled={busy || !email.trim() || text.trim().length < 5} onClick={() => void send()} />
-          <div className="mk-premium-hint">Or write to {supportEmail}.</div>
-        </>
-      )}
-      {status && <div className="mk-premium-hint" role="status">{status}</div>}
-      {error && <div role="alert">{error}</div>}
-    </>
-  );
-}
-
-function TrialTime({ expiresAt }: { expiresAt: number }) {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 15_000);
-    return () => clearInterval(timer);
-  }, []);
-  const remaining = Math.ceil((expiresAt * 1000 - now) / 60_000);
-  const hours = Math.floor(remaining / 60);
-  const minutes = remaining % 60;
-  return <span role="timer" className="mk-trial-time">
-    {remaining <= 0 ? "Ending…" : hours ? `${hours}h ${minutes}m left` : `${minutes}m left`}
-  </span>;
-}
-
-function PurchasePanel({ access, onAccess, onActivated }: {
-  access: Access;
-  onAccess: (access: Access) => void;
-  onActivated: (access: Access, settings: StoredSettings) => void;
-}) {
-  const [showCheckout, setShowCheckout] = useState(true);
-  const [showRestore, setShowRestore] = useState(false);
-  const [key, setKey] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [opening, setOpening] = useState(false);
-  const [startingTrial, setStartingTrial] = useState(false);
-  const [message, setMessage] = useState<string>();
-  const [error, setError] = useState<string>();
-  const checkoutUrl = access.checkout_url;
-  const checkoutQR = useMemo(() => checkoutUrl ? checkoutQrData(checkoutUrl) : undefined, [checkoutUrl]);
-  const trialState = access.trial_state;
-  const trialOffer = trialState === "available" || trialState === "resume";
-  const purchaseBusy = busy || opening || startingTrial;
-
-  const openBrowser = openExternal;
-
-  async function checkout() {
-    if (checkoutUrl) {
-      setShowCheckout(!showCheckout);
-      return;
-    }
-    if (!access.store) {
-      setMessage("Checkout and purchase recovery are unavailable.");
-      return;
-    }
-    setOpening(true);
-    setError(undefined);
-    try {
-      const result = await beginCheckout();
-      if ("error" in result) setError(result.error);
-      else {
-        onAccess(result.access);
-        setShowCheckout(true);
-      }
-    } catch {
-      setError("Could not open checkout. Try again.");
-    } finally {
-      setOpening(false);
-    }
-  }
-
-  async function activate() {
-    setBusy(true);
-    setError(undefined);
-    try {
-      await pendingWrite;
-      const result = await activatePurchase(key.trim().toUpperCase());
-      if ("error" in result) setError(result.error);
-      else {
-        onActivated(result.access, result.settings);
-        setKey("");
-        setShowRestore(false);
-      }
-    } catch {
-      setError("Could not restore the purchase. Try again.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function beginTrial() {
-    if (purchaseBusy) return;
-    setStartingTrial(true);
-    setError(undefined);
-    try {
-      await pendingWrite;
-      const result = await startTrial();
-      if ("error" in result) {
-        if (result.access) onAccess(result.access);
-        setError(result.error);
-      } else {
-        onActivated(result.access, result.settings);
-      }
-    } catch {
-      setError("Could not start the trial. Try again.");
-    } finally {
-      setStartingTrial(false);
-    }
-  }
-
-  return (
-    <div className="mk-purchase-panel">
-      {(trialOffer || trialState === "active" || trialState === "used") && (
-        <div className="mk-trial-card">
-          {trialOffer ? (
-            <>
-              <SettingsButton label={startingTrial ? "Opening trial…" : trialState === "resume" ? "Resume trial" : "Start free trial"}
-                value={trialState === "available" ? "24 hours" : undefined}
-                disabled={purchaseBusy} onClick={() => void beginTrial()} />
-              <div className="mk-premium-hint">
-                {trialState === "resume" ? "Restore access for the time left on this installation’s trial."
-                  : "Try Premium without payment details or automatic charges."}
-              </div>
-            </>
-          ) : (
-            <>
-              <div className="mk-preview-title">
-                <span>{trialState === "active" ? "Premium trial" : "Premium trial ended"}</span>
-                {trialState === "active" && access.trial_expires_at != null && <TrialTime expiresAt={access.trial_expires_at} />}
-              </div>
-              <div className="mk-premium-hint">
-                {trialState === "active" ? "The keyboard returns to Free when the trial ends."
-                  : "Free features are active. Your Premium settings are saved."}
-              </div>
-            </>
-          )}
-        </div>
-      )}
-      <div className="mk-buy-row">
-        <SettingsButton label={trialState === "active" ? "Unlock Now" : "Unlock Premium"}
-          disabled={purchaseBusy} value={access.price ?? <PremiumBadge />}
-          expanded={checkoutUrl ? showCheckout : undefined}
-          arrow={checkoutUrl && showCheckout ? "▴" : "▾"} onClick={() => void checkout()} />
-      </div>
-      {checkoutUrl && showCheckout && (
-        <div className="mk-checkout-card">
-          <div className="mk-checkout-label">Scan with your phone to pay</div>
-          <img src={checkoutQR} alt="QR code for your checkout" draggable={false} />
-          <SettingsButton label="Open checkout in browser" arrow="›" onClick={() => openBrowser(checkoutUrl)} />
-        </div>
-      )}
-      {access.pending && <div className="mk-premium-hint" role="status">Waiting for payment. Premium unlocks here after checkout.</div>}
-      <SettingsButton label="Restore purchase" quieter expanded={showRestore} arrow={showRestore ? "▴" : "▾"}
-        onClick={() => {
-          setMessage(undefined);
-          setShowRestore(!showRestore);
-        }} />
-      {showRestore && (access.store ? (
-        <>
-          <TextField label="License key" value={key} onChange={(event) => setKey(event.target.value.slice(0, 60))} />
-          <SettingsButton label={busy ? "Restoring…" : "Activate license"} disabled={purchaseBusy || !key.trim()}
-            onClick={() => void activate()} />
-          <SettingsButton label="Recover by receipt email" arrow="›" onClick={() => openBrowser(access.store + "/recover")} />
-        </>
-      ) : <div className="mk-premium-hint">Connect to the store to restore a purchase.</div>)}
-      {message && <div className="mk-premium-hint" role="status">{message}</div>}
-      {error && <div role="alert">{error}</div>}
-    </div>
-  );
-}
-
-function SignOutPurchase({ onSignedOut }: { onSignedOut: (access: Access, settings: StoredSettings) => void }) {
-  const [confirm, setConfirm] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-
-  async function signOut() {
-    setBusy(true);
-    setError("");
-    try {
-      await pendingWrite;
-      const result = await signOutPurchase();
-      if ("error" in result) setError(result.error);
-      else onSignedOut(result.access, result.settings);
-    } catch {
-      setError("Could not sign out. Try again.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <>
-      <SettingsButton label="Sign out of this device" quieter expanded={confirm} disabled={busy}
-        onClick={() => setConfirm(!confirm)} />
-      {confirm && <>
-        <div className="mk-premium-hint">Release your Premium license for another device. Your keyboard settings stay here.</div>
-        <SettingsButton label={busy ? "Signing out…" : "Confirm sign out"} disabled={busy} onClick={() => void signOut()} />
-      </>}
-      {error && <div className="mk-premium-hint" role="alert">{error}</div>}
-    </>
+    <PanelSectionRow>
+      <SettingsButton label="Email support" arrow="›"
+        onClick={() => openExternal(`mailto:${supportEmail}?subject=${encodeURIComponent("Master Keyboard")}`)} />
+    </PanelSectionRow>
   );
 }
 
@@ -645,11 +346,6 @@ const panelCss = `
   }
   #masterkeyboard-controls .mk-section-title::after { content: ""; flex: 1; height: 1px; background: #ffffff18; }
   #masterkeyboard-controls .mk-enabled-label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-  #masterkeyboard-controls .mk-pro-badge {
-    display: inline-flex; align-items: center; gap: 4px; padding: 3px 6px;
-    color: #f4d38e; background: #362b1e; border: 1px solid #9e804d;
-    border-radius: 6px; font-size: 10px; font-weight: 750; letter-spacing: .08em; line-height: 1;
-  }
   #masterkeyboard-controls button.mk-row {
     background: #20252e;
     border: 1px solid #ffffff18;
@@ -682,47 +378,19 @@ const panelCss = `
   #masterkeyboard-controls button.mk-row:is(:disabled, [aria-disabled="true"]) {
     opacity: 0.55;
   }
-  #masterkeyboard-controls .mk-locked-name { color: #aab2bf; }
-  #masterkeyboard-controls .mk-premium-badge {
-    display: inline-grid; place-items: center; width: 19px; height: 17px; flex: 0 0 19px;
-    color: #f3c672; background: #3b3024; border: 1px solid #b28b4759; border-radius: 4px;
-  }
   #masterkeyboard-controls .mk-preview-card {
     display: grid; gap: 7px; width: 100%; padding: 8px;
     border: 1px solid #ffffff18; border-radius: 8px; background: #1c2027; box-sizing: border-box;
   }
   #masterkeyboard-controls .mk-live-preview { padding: 2px; background: transparent; }
-  #masterkeyboard-controls .mk-preview-title {
-    display: flex; align-items: center; justify-content: space-between; gap: 6px;
-    font-size: 12px; font-weight: 600;
-  }
   #masterkeyboard-controls .mk-preview-card img {
     display: block; width: 100%; height: auto; border-radius: 6px; pointer-events: none;
   }
-  #masterkeyboard-controls .mk-premium-hint { color: #bfc8d5; font-size: 12px; line-height: 1.35; }
-  #masterkeyboard-controls .mk-purchase-panel { display: grid; gap: 8px; width: 100%; }
-  #masterkeyboard-controls :is(.mk-buy-row, .mk-trial-card) > button:not(:is(.gpfocus, :focus-visible)) {
-    background: #32291e; border-color: #9e804d80; color: #ffdf9c;
-  }
-  #masterkeyboard-controls .mk-trial-card {
-    display: grid; gap: 7px; min-width: 0; padding: 8px;
-    border: 1px solid #ffffff18; border-radius: 7px; background: #1c2027;
-  }
-  #masterkeyboard-controls .mk-trial-time {
-    color: #f4d38e; font-variant-numeric: tabular-nums; white-space: nowrap;
-  }
+  #masterkeyboard-controls .mk-hint { color: #bfc8d5; font-size: 12px; line-height: 1.35; }
   #masterkeyboard-controls .mk-setting-value-text {
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
   }
   #masterkeyboard-controls .mk-setting-arrow { flex-shrink: 0; opacity: .8; }
-  #masterkeyboard-controls .mk-checkout-card {
-    display: grid; justify-items: center; gap: 9px; min-width: 0; padding: 10px;
-    border: 1px solid #ffffff18; border-radius: 7px; background: #1c2027;
-  }
-  #masterkeyboard-controls .mk-checkout-label { color: #f1f4f8; font-size: 13px; font-weight: 600; text-align: center; }
-  #masterkeyboard-controls .mk-checkout-card img {
-    display: block; max-width: 100%; height: auto; background: #fff; image-rendering: pixelated;
-  }
 `;
 const settingButtonStyle: React.CSSProperties = {
   display: "flex", alignItems: "center", justifyContent: "space-between",
@@ -825,7 +493,7 @@ function Updates({ bundleVersion }: { bundleVersion: string }) {
         </PanelSectionRow>
       )}
       {(message || error) && (
-        <PanelSectionRow><div className="mk-premium-hint" role={error ? "alert" : "status"}>{error || message}</div></PanelSectionRow>
+        <PanelSectionRow><div className="mk-hint" role={error ? "alert" : "status"}>{error || message}</div></PanelSectionRow>
       )}
     </>
   );
@@ -839,7 +507,7 @@ const PickerContext = createContext<{
 function SettingPicker<T extends string>({ label, selectedOption, rgOptions, onChange }: {
   label: string;
   selectedOption: T;
-  rgOptions: { data: T; label: React.ReactNode; locked?: boolean }[];
+  rgOptions: { data: T; label: React.ReactNode }[];
   onChange: (option: { data: T; label: React.ReactNode }) => void;
 }) {
   const { openPicker, setOpenPicker } = useContext(PickerContext);
@@ -876,8 +544,8 @@ function SettingPicker<T extends string>({ label, selectedOption, rgOptions, onC
                 close();
                 onChange(option);
               }} style={{ ...settingButtonStyle, minHeight: 38, paddingInline: 8, fontSize: 12 }}>
-                <span className={option.locked ? "mk-locked-name" : undefined} style={{ minWidth: 0 }}>{option.label}</span>
-                {option.locked ? <PremiumBadge /> : isSelected && <span aria-hidden="true">✓</span>}
+                <span style={{ minWidth: 0 }}>{option.label}</span>
+                {isSelected && <span aria-hidden="true">✓</span>}
               </DialogButton>
             );
           })}
@@ -1195,22 +863,16 @@ function MasterBrowserInstall() {
         disabled={installing}
         onClick={() => void install()}
       />
-      {message && <div className="mk-premium-hint" role="status">{message}</div>}
+      {message && <div className="mk-hint" role="status">{message}</div>}
     </>
   );
 }
 
 function Content({ bundleVersion }: { bundleVersion: string }) {
-  const [access, setAccess] = useState<Access>();
-  const [signedOut, setSignedOut] = useState(false);
   const [requestedColorView, setColorView] = useState(lastColorView);
-  const blockColorsLost = requestedColorView === "blocks" && access?.colors_locked;
-  const colorView = blockColorsLost ? undefined : requestedColorView;
+  const colorView = requestedColorView;
   const colorNavigation = useRef<HTMLDivElement>(null);
   const returnFocus = useRef<ColorView | "keyboard" | null>(null);
-  const themePicker = useRef<HTMLDivElement>(null);
-  const purchaseOptions = useRef<HTMLDivElement>(null);
-  const focusThemeOnUnlock = useRef(false);
 
   function openColors(view?: ColorView, event?: CustomEvent) {
     event?.preventDefault();
@@ -1229,7 +891,7 @@ function Content({ bundleVersion }: { bundleVersion: string }) {
   }, [colorView]);
 
   const [settings, setSettings] = useState<Settings>();
-  const [premiumPreview, setPremiumPreview] = useState<KeyShape>();
+  const [availableShapes, setAvailableShapes] = useState<Set<string>>();
   const [openPicker, setOpenPicker] = useState<string>();
   const [error, setError] = useState<string>();
   const [reload, setReload] = useState(0);
@@ -1242,16 +904,17 @@ function Content({ bundleVersion }: { bundleVersion: string }) {
     let cancelled = false;
     const deadline = setTimeout(() => setError("Decky took too long to load the keyboard settings."), 8000);
 
-    void pendingWrite.then(() => Promise.all([readSettings(), getAccess()])).then(
-      ([stored, access]) => {
+    void pendingWrite.then(() => Promise.all([readSettings(), getAvailableShapes()])).then(
+      ([stored, available]) => {
         if (cancelled) return;
         clearTimeout(deadline);
         setError(undefined);
+        shippedShapes = new Set(available);
         const initial = normalizeSettings(stored);
         desired.current = initial;
         saved.current = initial;
         setSettings(initial);
-        setAccess(access);
+        setAvailableShapes(shippedShapes);
       },
       () => {
         clearTimeout(deadline);
@@ -1265,88 +928,6 @@ function Content({ bundleVersion }: { bundleVersion: string }) {
       cancelled = true;
     };
   }, [reload]);
-
-  function synchronizeSettings(stored: StoredSettings) {
-    if (desired.current !== saved.current) return;
-    const initial = normalizeSettings(stored);
-    desired.current = initial;
-    saved.current = initial;
-    setSettings(initial);
-  }
-
-  function showActivatedAccess(nextAccess: Access, stored: StoredSettings) {
-    const options = purchaseOptions.current;
-    focusThemeOnUnlock.current = Boolean(options?.contains(options.ownerDocument.activeElement));
-    synchronizeSettings(stored);
-    setAccess(nextAccess);
-    setPremiumPreview(undefined);
-  }
-
-  function goToPremium() {
-    const options = purchaseOptions.current;
-    options?.querySelector<HTMLButtonElement>("button:not([disabled])")?.focus({ preventScroll: true });
-    options?.scrollIntoView({ behavior: "smooth", block: "center" });
-  }
-
-  useEffect(() => {
-    if (access?.active && focusThemeOnUnlock.current) {
-      focusThemeOnUnlock.current = false;
-      themePicker.current?.querySelector("button")?.focus();
-    }
-  }, [access?.active, access?.paid]);
-
-  useEffect(() => {
-    if (!blockColorsLost) return;
-    lastColorView = undefined;
-    setOpenPicker(undefined);
-    setColorView(undefined);
-    colorNavigation.current?.querySelector("button")?.focus();
-  }, [blockColorsLost]);
-
-  useEffect(() => {
-    if (!access) return;
-    const { active, paid, pending, renewing, trial_state: trialState, trial_expires_at: expiry } = access;
-    if (!pending && !renewing && trialState !== "active" && trialState !== "checking") return;
-    let canceled = false;
-    let timer: ReturnType<typeof setTimeout>;
-    const purchaseInProgress = pending || renewing;
-    const refreshDelay = purchaseInProgress ? 1500 : trialState === "checking" ? 400 : 60_000;
-
-    async function refresh() {
-      try {
-        const next = await getAccess();
-        if (canceled) return;
-        if (active !== next.active || paid !== next.paid || (renewing && !next.renewing)) {
-          await pendingWrite;
-          const stored = await readSettings();
-          if (canceled) return;
-          if ((next.paid ?? next.active) && !next.renewing) showActivatedAccess(next, stored);
-          else {
-            synchronizeSettings(stored);
-            setAccess(next);
-          }
-        } else {
-          setAccess(next);
-        }
-        if (next.trial_state !== trialState || next.trial_expires_at !== expiry
-          || next.pending !== pending || next.renewing !== renewing || next.active !== active || next.paid !== paid) return;
-      } catch {
-        // A briefly disconnected panel will read back the current access and settings.
-      }
-      if (!canceled) {
-        const untilExpiry = typeof expiry === "number" ? expiry * 1000 - Date.now() : Infinity;
-        const delay = untilExpiry > 0 ? Math.max(350, Math.min(refreshDelay, untilExpiry)) : Math.min(refreshDelay, 5000);
-        timer = setTimeout(() => void refresh(), delay);
-      }
-    }
-
-    const untilExpiry = typeof expiry === "number" ? expiry * 1000 - Date.now() : Infinity;
-    timer = setTimeout(() => void refresh(), Math.max(0, Math.min(refreshDelay, untilExpiry)));
-    return () => {
-      canceled = true;
-      clearTimeout(timer);
-    };
-  }, [access?.active, access?.paid, access?.pending, access?.renewing, access?.trial_state, access?.trial_expires_at]);
 
   function update(patch: Partial<Settings>) {
     if (!desired.current) return;
@@ -1374,7 +955,7 @@ function Content({ bundleVersion }: { bundleVersion: string }) {
     );
   }
 
-  if (!settings || !access) {
+  if (!settings) {
     return (
       <PanelSection spinner={!error}>
         {!error && <PanelSectionRow><div role="status">Loading keyboard settings…</div></PanelSectionRow>}
@@ -1397,8 +978,6 @@ function Content({ bundleVersion }: { bundleVersion: string }) {
   }
 
   const shape = settings.shape;
-  const locked = new Set(access.locked);
-  const paid = access.paid ?? access.active;
   const backgroundColor = settings.background_color?.toLowerCase() ?? null;
   const backgroundLabel = backgroundPresets.find(({ data }) => data === backgroundColor)?.label
     ?? backgroundColor?.toUpperCase() ?? "Theme default";
@@ -1431,7 +1010,7 @@ function Content({ bundleVersion }: { bundleVersion: string }) {
   }
   const preview = settings.preview_open && (
     <PanelSectionRow>
-      <Preview key={String(access.active)} settings={settings} showFocus={colorView === "focus"} />
+      <Preview settings={settings} showFocus={colorView === "focus"} />
     </PanelSectionRow>
   );
 
@@ -1474,49 +1053,23 @@ function Content({ bundleVersion }: { bundleVersion: string }) {
               onChange={(background_color) => update({ background_color })} />
           ) : (
             <>
-              {access.public && !paid && (
-                <div ref={purchaseOptions}>
-                  <PanelSectionRow>
-                    {signedOut && <div className="mk-premium-hint" role="status">
-                      This device is signed out. Use Restore purchase with your receipt email on the other device.
-                    </div>}
-                    <PurchasePanel access={access} onAccess={setAccess} onActivated={showActivatedAccess} />
-                  </PanelSectionRow>
-                </div>
-              )}
-              {access.public && paid && <PanelSectionRow>
-                <SignOutPurchase onSignedOut={(next, stored) => {
-                  synchronizeSettings(stored);
-                  setPremiumPreview(undefined);
-                  setAccess(next);
-                  setSignedOut(true);
-                }} />
-              </PanelSectionRow>}
               <div className="mk-panel-group">
                 <PanelSectionRow>
                   <ToggleField
-                    label={<span className="mk-enabled-label">Enabled{access.active && <ProBadge trial={!paid} />}</span>}
+                    label="Enabled"
                     checked={settings.enabled}
                     bottomSeparator="none"
                     onChange={(enabled) => update({ enabled })}
                   />
                 </PanelSectionRow>
-                <div ref={themePicker}>
-                  <PanelSectionRow>
-                    <SettingPicker
-                      label="Key shape"
-                      selectedOption={premiumPreview ?? shape}
-                      rgOptions={shapeOptions.map((option) => ({ ...option, locked: locked.has(option.data) }))}
-                      onChange={(option) => {
-                        if (locked.has(option.data)) setPremiumPreview(option.data);
-                        else {
-                          setPremiumPreview(undefined);
-                          update({ shape: option.data });
-                        }
-                      }}
-                    />
-                  </PanelSectionRow>
-                </div>
+                <PanelSectionRow>
+                  <SettingPicker
+                    label="Key shape"
+                    selectedOption={shape}
+                    rgOptions={shapeOptions.filter((option) => !availableShapes || availableShapes.has(option.data))}
+                    onChange={(option) => update({ shape: option.data })}
+                  />
+                </PanelSectionRow>
                 <PanelSectionRow>
                   <ToggleField
                     label="Preview"
@@ -1525,29 +1078,19 @@ function Content({ bundleVersion }: { bundleVersion: string }) {
                     onChange={(preview_open) => update({ preview_open })}
                   />
                 </PanelSectionRow>
-                {premiumPreview ? (
-                  <PanelSectionRow><PremiumPreview key={premiumPreview} shape={premiumPreview} /></PanelSectionRow>
-                ) : preview}
+                {preview}
               </div>
               <section className="mk-panel-group" aria-labelledby="mk-appearance">
                 <h2 className="mk-section-title" id="mk-appearance">Appearance</h2>
-                {!access.colors_locked && (
-                  <PanelSectionRow>
-                    <ColorSchemePicker shape={shape} palette={palette} defaults={defaults} onChange={updateKeyColors}
-                      onCustom={() => openColors("blocks")} />
-                  </PanelSectionRow>
-                )}
+                <PanelSectionRow>
+                  <ColorSchemePicker shape={shape} palette={palette} defaults={defaults} onChange={updateKeyColors}
+                    onCustom={() => openColors("blocks")} />
+                </PanelSectionRow>
                 <div className="mk-panel-group" ref={colorNavigation}>
                   <PanelSectionRow>
-                    {access.colors_locked ? (
-                      <SettingsButton label="Key colors" value={<PremiumBadge />}
-                        onClick={goToPremium}
-                      />
-                    ) : (
-                      <SettingsButton label="Key colors" arrow="›" onClick={() => openColors("blocks")}
-                        value={<PaletteSwatches colors={paletteColors(shape, palette)} />}
-                      />
-                    )}
+                    <SettingsButton label="Key colors" arrow="›" onClick={() => openColors("blocks")}
+                      value={<PaletteSwatches colors={paletteColors(shape, palette)} />}
+                    />
                   </PanelSectionRow>
                   <PanelSectionRow>
                     <SettingsButton label="Focus color" arrow="›"
@@ -1621,18 +1164,11 @@ function Content({ bundleVersion }: { bundleVersion: string }) {
                   <SettingPicker
                     label="Key press effect"
                     selectedOption={settings.key_press_effect ?? "Standard"}
-                    rgOptions={keyPressEffects.map((effect) => ({
-                      data: effect,
-                      label: effect,
-                      locked: effect !== "Standard" && !access.active,
-                    }))}
-                    onChange={({ data }) => {
-                      if (data === "Standard" || access.active) update({ key_press_effect: data });
-                      else goToPremium();
-                    }}
+                    rgOptions={keyPressEffects.map((effect) => ({ data: effect, label: effect }))}
+                    onChange={({ data }) => update({ key_press_effect: data })}
                   />
                 </PanelSectionRow>
-                {access.active && settings.key_press_effect && settings.key_press_effect !== "Standard" && (
+                {settings.key_press_effect && settings.key_press_effect !== "Standard" && (
                   <PanelSectionRow>
                     <ToggleField label="Full effect motion"
                       description="Play the selected animation even when Steam requests reduced motion."
@@ -1645,9 +1181,7 @@ function Content({ bundleVersion }: { bundleVersion: string }) {
                 <PanelSectionRow>
                   <ToggleField
                     label="Typing preview"
-                    description={access.active
-                      ? "Drag Space to move the cursor. Hold Shift and drag to select text."
-                      : "Show text above the keyboard. Cursor and selection gestures are included with Premium."}
+                    description="Drag Space to move the cursor. Hold Shift and drag to select text."
                     bottomSeparator="none"
                     checked={settings.typing_preview ?? false}
                     onChange={(typing_preview) => update({ typing_preview })}
@@ -1657,17 +1191,12 @@ function Content({ bundleVersion }: { bundleVersion: string }) {
               <section className="mk-panel-group" aria-labelledby="mk-typing-shortcuts">
                 <h2 className="mk-section-title" id="mk-typing-shortcuts">Typing shortcuts</h2>
                 <PanelSectionRow>
-                  {access.active ? (
-                    <ToggleField label="Split keyboard"
-                      description="Open with two thumb-sized key groups. Switch back to Full above the keyboard."
-                      bottomSeparator="none"
-                      checked={settings.split_keyboard ?? false}
-                      onChange={(split_keyboard) => update({ split_keyboard })}
-                    />
-                  ) : (
-                    <SettingsButton label="Split keyboard" value={<PremiumBadge />} disabled={!access.public}
-                      onClick={goToPremium} />
-                  )}
+                  <ToggleField label="Split keyboard"
+                    description="Open with two thumb-sized key groups. Switch back to Full above the keyboard."
+                    bottomSeparator="none"
+                    checked={settings.split_keyboard ?? false}
+                    onChange={(split_keyboard) => update({ split_keyboard })}
+                  />
                 </PanelSectionRow>
                 <PanelSectionRow>
                   <ToggleField
@@ -1697,15 +1226,13 @@ function Content({ bundleVersion }: { bundleVersion: string }) {
                   />
                 </PanelSectionRow>
               </section>
-              {access.public && (
-                <div className="mk-panel-group">
-                  <Updates bundleVersion={bundleVersion} />
-                  {access.plasma_install && <PlasmaSetup />}
-                </div>
-              )}
+              <div className="mk-panel-group">
+                <Updates bundleVersion={bundleVersion} />
+                <PlasmaSetup />
+              </div>
               <div className="mk-panel-group">
                 <PanelSectionRow><MasterBrowserInstall /></PanelSectionRow>
-                {access.public && <PanelSectionRow><ContactSupport /></PanelSectionRow>}
+                <ContactSupport />
               </div>
             </>
           )}
